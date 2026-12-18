@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
@@ -71,6 +71,51 @@ describe('App compare flow', () => {
     await waitFor(() => {
       expect(container.querySelector('.diff-side-by-side')).toHaveTextContent('new value!!');
     });
+  });
+
+  it('keeps selected lines on entering merge and resets them for a different comparison', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(originalEditor(), 'old value');
+    await user.type(changedEditor(), 'new value');
+    await user.click(compareButton());
+    await user.click(await screen.findByRole('button', { name: 'Merge to right' }));
+    await user.click(screen.getByTitle('Enter Merge Mode'));
+    await screen.findByDisplayValue('old value');
+    expect(screen.getByRole('textbox')).toHaveValue('old value');
+    await user.click(screen.getByTitle('Exit Merge Mode'));
+    await user.type(changedEditor(), '!');
+    await waitFor(() => expect(document.querySelector('.diff-side-by-side')).toHaveTextContent('new value!'));
+    await user.click(screen.getByTitle('Enter Merge Mode'));
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('new value!'));
+  });
+
+  it('downloads the edited browser merge as text', async () => {
+    const user = userEvent.setup();
+    const create = vi.fn((_blob: Blob) => 'blob:merge');
+    const revoke = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    });
+    try {
+      render(<App />);
+      await user.type(changedEditor(), 'abc');
+      await user.click(compareButton());
+      await user.click(await screen.findByTitle('Enter Merge Mode'));
+      await user.type(await screen.findByDisplayValue('abc'), '!');
+      await user.click(screen.getByText('Save Merged File'));
+      expect(create).toHaveBeenCalledWith(expect.any(Blob));
+      expect(click.mock.instances[0]).toMatchObject({ href: 'blob:merge', download: expect.stringMatching(/\.txt$/) });
+      const reader = new FileReader();
+      reader.readAsText(vi.mocked(create).mock.calls[0][0]);
+      await waitFor(() => expect(reader.result).toBe('abc!'));
+      await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:merge'));
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps an empty merged result in merge mode', async () => {

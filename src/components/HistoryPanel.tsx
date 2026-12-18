@@ -3,6 +3,7 @@ import type { HistoryEntry } from '../types/history';
 interface HistoryPanelProps {
   entries: HistoryEntry[];
   saveHistory: boolean;
+  preferencePending: boolean;
   onToggleSave: (enabled: boolean) => void;
   onRestore: (entry: HistoryEntry) => void;
   onRemove: (id: string) => void;
@@ -10,7 +11,7 @@ interface HistoryPanelProps {
   onClose: () => void;
 }
 
-export function HistoryPanel({ entries, saveHistory, onToggleSave, onRestore, onRemove, onClear, onClose }: HistoryPanelProps) {
+export function HistoryPanel({ entries, saveHistory, preferencePending, onToggleSave, onRestore, onRemove, onClear, onClose }: HistoryPanelProps) {
   return (
     <aside className="history-panel" aria-label="History">
       <div className="history-header">
@@ -24,7 +25,7 @@ export function HistoryPanel({ entries, saveHistory, onToggleSave, onRestore, on
       </div>
 
       <label className="history-save-toggle">
-        <input type="checkbox" checked={saveHistory} onChange={(e) => onToggleSave(e.target.checked)} />
+        <input type="checkbox" disabled={preferencePending} checked={saveHistory} onChange={(e) => onToggleSave(e.target.checked)} />
         Save comparisons to history
       </label>
       {!saveHistory && (

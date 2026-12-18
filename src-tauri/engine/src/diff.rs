@@ -387,18 +387,21 @@ fn determine_precision(original: &str, changed: &str, options: &DiffOptions) -> 
 #[derive(Clone)]
 struct LineProfile {
     text: String,
-    bigrams: HashMap<String, usize>,
+    bigrams: HashMap<(char, char), usize>,
+    bigram_count: usize,
 }
 
 fn build_line_profile(text: &str) -> LineProfile {
     let mut bigrams = HashMap::new();
-    for i in 0..text.len().saturating_sub(1) {
-        let bigram = text[i..i + 2].to_string();
-        *bigrams.entry(bigram).or_insert(0) += 1;
+    let mut bigram_count = 0;
+    for pair in text.chars().zip(text.chars().skip(1)) {
+        *bigrams.entry(pair).or_insert(0) += 1;
+        bigram_count += 1;
     }
     LineProfile {
         text: text.to_string(),
         bigrams,
+        bigram_count,
     }
 }
 
@@ -408,7 +411,7 @@ fn are_similar_lines(a: &LineProfile, b: &LineProfile) -> bool {
         return true;
     }
 
-    let total = a.text.len().saturating_sub(1).max(1) + b.text.len().saturating_sub(1).max(1);
+    let total = a.bigram_count + b.bigram_count;
     if total == 0 {
         return false;
     }
@@ -497,22 +500,15 @@ pub fn compute_diff(
         return Err(error);
     }
 
-    // Handle empty inputs early
-    if original_text.is_empty() && changed_text.is_empty() {
-        return Ok(DiffResult {
-            lines: Vec::new(),
-            stats: DiffStats {
-                added: 0,
-                removed: 0,
-                modified: 0,
-                unchanged: 0,
-            },
-            warning: None,
-        });
+    fn split_lines(text: &str) -> Vec<String> {
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('\n').map(str::to_owned).collect()
+        }
     }
-
-    let original_lines: Vec<String> = original_text.split('\n').map(|s| s.to_string()).collect();
-    let changed_lines: Vec<String> = changed_text.split('\n').map(|s| s.to_string()).collect();
+    let original_lines = split_lines(original_text);
+    let changed_lines = split_lines(changed_text);
 
     let orig_normalized: Vec<String> = original_lines
         .iter()
@@ -548,10 +544,11 @@ pub fn compute_diff(
         warning = Some("Used simplified alignment because the inputs differ too extensively for a precise diff.".to_string());
     }
 
-    let build_modified_line = |orig_content: &str,
-                               changed_content: &str,
-                               original_line_number: usize,
-                               changed_line_number: usize|
+    let mut remaining_cells = MAX_INLINE_DIFF_CELLS;
+    let mut build_modified_line = |orig_content: &str,
+                                   changed_content: &str,
+                                   original_line_number: usize,
+                                   changed_line_number: usize|
      -> DiffLine {
         let mut line = DiffLine {
             r#type: DiffType::Modified,
@@ -563,7 +560,10 @@ pub fn compute_diff(
             char_diffs: None,
         };
 
-        if orig_content.len() * changed_content.len() <= MAX_INLINE_DIFF_CELLS {
+        // Byte lengths bound both character and word counts, including on wasm32.
+        let cells = orig_content.len().saturating_mul(changed_content.len());
+        if cells <= remaining_cells {
+            remaining_cells -= cells;
             let precision = determine_precision(orig_content, changed_content, options);
             line.char_diffs = Some(match precision {
                 DiffPrecision::Character => {
@@ -623,18 +623,18 @@ pub fn compute_diff(
             *changed_line_num += 1;
         }
     };
-    let emit_gap = |lines: &mut Vec<DiffLine>,
-                    stats: &mut DiffStats,
-                    orig_idx: &mut usize,
-                    changed_idx: &mut usize,
-                    orig_line_num: &mut usize,
-                    changed_line_num: &mut usize,
-                    _orig_end: usize,
-                    _changed_end: usize,
-                    orig_normalized: &[String],
-                    changed_normalized: &[String],
-                    original_lines: &[String],
-                    changed_lines: &[String]| {
+    let mut emit_gap = |lines: &mut Vec<DiffLine>,
+                        stats: &mut DiffStats,
+                        orig_idx: &mut usize,
+                        changed_idx: &mut usize,
+                        orig_line_num: &mut usize,
+                        changed_line_num: &mut usize,
+                        _orig_end: usize,
+                        _changed_end: usize,
+                        orig_normalized: &[String],
+                        changed_normalized: &[String],
+                        original_lines: &[String],
+                        changed_lines: &[String]| {
         let pairs = align_gap(
             orig_normalized,
             changed_normalized,
@@ -721,8 +721,9 @@ pub fn compute_diff(
             r#type: DiffType::Equal,
             original_line_number: Some(orig_line_num),
             changed_line_number: Some(changed_line_num),
-            content: original_lines[orig_idx].clone(),
-            original_content: None,
+            content: changed_lines[changed_idx].clone(),
+            original_content: (original_lines[orig_idx] != changed_lines[changed_idx])
+                .then(|| original_lines[orig_idx].clone()),
             changed_content: None,
             char_diffs: None,
         });
@@ -748,6 +749,17 @@ pub fn compute_diff(
         &changed_lines,
     );
 
+    if lines
+        .iter()
+        .any(|line| line.r#type == DiffType::Modified && line.char_diffs.is_none())
+    {
+        let message = "Some inline highlights were omitted to limit comparison work.";
+        warning = Some(match warning {
+            Some(existing) => format!("{existing} {message}"),
+            None => message.to_owned(),
+        });
+    }
+
     Ok(DiffResult {
         lines,
         stats,
@@ -763,6 +775,45 @@ mod tests {
 
     fn default_options() -> DiffOptions {
         DiffOptions::default()
+    }
+
+    #[test]
+    fn merge_preserves_ignored_changes_and_unicode() {
+        let options = DiffOptions {
+            ignore_case: true,
+            ignore_whitespace: true,
+            custom_ignore_rules: vec![".".into()],
+            ..default_options()
+        };
+        for (left, right) in [
+            ("Hello\nold", "hello\nnew"),
+            ("  a.b ", "ab"),
+            ("café", "cafe"),
+            ("a", "😀"),
+            ("你好世界", "你好世人"),
+        ] {
+            let result = compute_diff(left, right, &options).unwrap();
+            assert_eq!(
+                crate::merge::build_merged_content(&result.lines, &HashMap::new()),
+                right
+            );
+        }
+    }
+
+    #[test]
+    fn bounds_total_inline_work_without_losing_lines() {
+        let prefix = "x".repeat(999);
+        let left = vec![format!("{prefix}1"); 5].join("\n");
+        let right = vec![format!("{prefix}2"); 5].join("\n");
+        let result = compute_diff(&left, &right, &default_options()).unwrap();
+        assert_eq!(result.stats.modified, 5);
+        assert!(result.lines[0].char_diffs.is_some());
+        assert!(result.lines[4].char_diffs.is_none());
+        assert!(result.warning.unwrap().contains("inline"));
+        assert_eq!(
+            crate::merge::build_merged_content(&result.lines, &HashMap::new()),
+            right
+        );
     }
 
     #[test]

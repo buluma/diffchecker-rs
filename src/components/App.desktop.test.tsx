@@ -220,6 +220,31 @@ describe('desktop history and recent files', () => {
     expect(originalEditor()).toHaveValue('opened');
   });
 
+  it('keeps history off when reading preferences fails', async () => {
+    const api = installApi({ getSaveHistory: vi.fn().mockRejectedValue(new Error('Invalid settings')) });
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByRole('status')).toHaveTextContent(/invalid settings/i);
+    await user.type(originalEditor(), 'private');
+    await user.click(screen.getByRole('button', { name: /compare/i }));
+    expect(api.addHistory).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed preference write and pauses recording', async () => {
+    const api = installApi({ setSaveHistory: vi.fn().mockRejectedValue(new Error('Disk full')) });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: /history/i }));
+    const toggle = screen.getByRole('checkbox', { name: /save comparisons/i });
+    await waitFor(() => expect(toggle).toBeChecked());
+    await user.click(toggle);
+    expect(await screen.findByRole('status')).toHaveTextContent(/disk full/i);
+    expect(toggle).toBeChecked();
+    await user.type(originalEditor(), 'private');
+    await user.click(screen.getByRole('button', { name: /compare/i }));
+    expect(api.addHistory).not.toHaveBeenCalled();
+  });
+
   it('shows history saving as on by default and turns it off from the panel', async () => {
     const api = installApi();
     const user = userEvent.setup();
