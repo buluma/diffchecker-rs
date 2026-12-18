@@ -301,11 +301,7 @@ export function DiffView({
                 >
                   <span className="diff-line-number">{line.originalLineNumber ?? ''}</span>
                   <span className="diff-line-content">
-                    {line.type === 'removed' || line.type === 'modified'
-                      ? renderLineContent(line, originalLanguage, 'original')
-                      : line.type === 'equal'
-                        ? renderHighlightedCode(line.content, originalLanguage)
-                        : null}
+                    {line.type !== 'added' && renderLineContent(line, originalLanguage, 'original')}
                   </span>
                   {canMerge && (line.type === 'added' || line.type === 'modified') && (
                     <button
@@ -396,7 +392,7 @@ export function DiffView({
                     {line.type === 'equal' && (
                       <>
                         <span className="diff-prefix"> </span>
-                        {renderHighlightedCode(line.content, originalLanguage)}
+                        {renderLineContent(line, originalLanguage, 'original')}
                       </>
                     )}
                   </span>

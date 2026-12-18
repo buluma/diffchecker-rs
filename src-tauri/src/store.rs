@@ -244,8 +244,16 @@ pub fn set_save_history(directory: &Path, enabled: bool) -> Result<bool, String>
     let _guard = STORE_LOCK
         .lock()
         .map_err(|_| "store lock poisoned".to_owned())?;
+    let path = directory.join("settings.json");
+    let backup = path.with_extension("json.bak");
+    // Recover an interrupted write under the lock so write_json retires the old backup.
+    if !path.try_exists().map_err(|error| error.to_string())?
+        && backup.try_exists().map_err(|error| error.to_string())?
+    {
+        fs::rename(backup, &path).map_err(|error| error.to_string())?;
+    }
     write_json(
-        &directory.join("settings.json"),
+        &path,
         &Settings {
             save_history: enabled,
         },
@@ -273,6 +281,18 @@ mod tests {
         assert!(!get_save_history(path).unwrap());
         fs::create_dir(path.join("settings.json")).unwrap();
         assert!(get_save_history(path).is_err());
+    }
+
+    #[test]
+    fn saving_after_interrupted_write_retires_the_previous_backup() {
+        let directory = tempdir().unwrap();
+        let path = directory.path();
+        let backup = path.join("settings.json.bak");
+        fs::write(&backup, r#"{"saveHistory":true}"#).unwrap();
+        assert!(get_save_history(path).unwrap());
+        set_save_history(path, false).unwrap();
+        assert!(!get_save_history(path).unwrap());
+        assert!(!backup.exists());
     }
 
     #[test]

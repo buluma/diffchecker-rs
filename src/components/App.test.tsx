@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
 
@@ -90,6 +90,18 @@ describe('App compare flow', () => {
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('new value!'));
   });
 
+  it('keeps changed spelling on ignored lines while restoring a removed line', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByLabelText('Ignore Case'));
+    await user.type(originalEditor(), 'Hello{Enter}restore me');
+    await user.type(changedEditor(), 'hello');
+    await user.click(compareButton());
+    await user.click(await screen.findByRole('button', { name: 'Merge to left' }));
+    await user.click(screen.getByTitle('Enter Merge Mode'));
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue('hello\nrestore me'));
+  });
+
   it('downloads the edited browser merge as text', async () => {
     const user = userEvent.setup();
     const create = vi.fn((_blob: Blob) => 'blob:merge');
@@ -105,14 +117,20 @@ describe('App compare flow', () => {
       await user.click(compareButton());
       await user.click(await screen.findByTitle('Enter Merge Mode'));
       await user.type(await screen.findByDisplayValue('abc'), '!');
-      await user.click(screen.getByText('Save Merged File'));
+      vi.useFakeTimers();
+      fireEvent.click(screen.getByText('Save Merged File'));
+      vi.advanceTimersByTime(999);
+      expect(revoke).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(revoke).toHaveBeenCalledWith('blob:merge');
+      vi.useRealTimers();
       expect(create).toHaveBeenCalledWith(expect.any(Blob));
       expect(click.mock.instances[0]).toMatchObject({ href: 'blob:merge', download: expect.stringMatching(/\.txt$/) });
       const reader = new FileReader();
       reader.readAsText(vi.mocked(create).mock.calls[0][0]);
       await waitFor(() => expect(reader.result).toBe('abc!'));
-      await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:merge'));
     } finally {
+      vi.useRealTimers();
       click.mockRestore();
       vi.unstubAllGlobals();
     }

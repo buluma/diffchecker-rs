@@ -122,7 +122,8 @@ export function App() {
         try {
           link.click();
         } finally {
-          setTimeout(() => URL.revokeObjectURL(link.href), 0);
+          // Give the browser time to start reading the download before releasing the URL.
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
         }
       }
     } catch (error) {
