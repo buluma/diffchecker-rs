@@ -11,7 +11,7 @@ pub fn format_diff(lines: &[DiffLine], mode: &DiffViewMode) -> String {
         let original = line.original_content.as_deref().unwrap_or(&line.content);
         match mode {
             DiffViewMode::Unified => match line.r#type {
-                DiffType::Equal => output.push_str(&format!(" {}\n", line.content)),
+                DiffType::Equal => output.push_str(&format!(" {original}\n")),
                 DiffType::Added => output.push_str(&format!("+{}\n", line.content)),
                 DiffType::Removed => output.push_str(&format!("-{}\n", line.content)),
                 DiffType::Modified => {

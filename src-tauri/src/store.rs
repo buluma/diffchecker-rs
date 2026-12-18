@@ -45,10 +45,10 @@ pub struct HistoryAddResult {
     pub status: &'static str,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Settings {
-    save_history: Option<bool>,
+    save_history: bool,
 }
 
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> T {
@@ -222,18 +222,40 @@ pub fn clear_history(directory: &Path) -> Result<Vec<HistoryEntry>, String> {
 }
 
 pub fn get_save_history(directory: &Path) -> Result<bool, String> {
-    let settings: Settings = read_json(&directory.join("settings.json"));
-    Ok(settings.save_history.unwrap_or(true))
+    let path = directory.join("settings.json");
+    // Only a first run may default to recording. Never infer consent from a read error.
+    let data = match fs::read(&path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fs::read(path.with_extension("json.bak")) {
+                Ok(data) => data,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    serde_json::from_slice::<Settings>(&data)
+        .map(|settings| settings.save_history)
+        .map_err(|error| format!("Could not read history preferences: {error}"))
 }
 
 pub fn set_save_history(directory: &Path, enabled: bool) -> Result<bool, String> {
     let _guard = STORE_LOCK
         .lock()
         .map_err(|_| "store lock poisoned".to_owned())?;
+    let path = directory.join("settings.json");
+    let backup = path.with_extension("json.bak");
+    // Recover an interrupted write under the lock so write_json retires the old backup.
+    if !path.try_exists().map_err(|error| error.to_string())?
+        && backup.try_exists().map_err(|error| error.to_string())?
+    {
+        fs::rename(backup, &path).map_err(|error| error.to_string())?;
+    }
     write_json(
-        &directory.join("settings.json"),
+        &path,
         &Settings {
-            save_history: Some(enabled),
+            save_history: enabled,
         },
     )?;
     Ok(enabled)
@@ -248,6 +270,40 @@ mod tests {
         HistorySide {
             path: path.map(str::to_owned),
             content: content.to_owned(),
+        }
+    }
+
+    #[test]
+    fn respects_disabled_backup_and_fails_closed_on_read_errors() {
+        let directory = tempdir().unwrap();
+        let path = directory.path();
+        fs::write(path.join("settings.json.bak"), r#"{"saveHistory":false}"#).unwrap();
+        assert!(!get_save_history(path).unwrap());
+        fs::create_dir(path.join("settings.json")).unwrap();
+        assert!(get_save_history(path).is_err());
+    }
+
+    #[test]
+    fn saving_after_interrupted_write_retires_the_previous_backup() {
+        let directory = tempdir().unwrap();
+        let path = directory.path();
+        let backup = path.join("settings.json.bak");
+        fs::write(&backup, r#"{"saveHistory":true}"#).unwrap();
+        assert!(get_save_history(path).unwrap());
+        set_save_history(path, false).unwrap();
+        assert!(!get_save_history(path).unwrap());
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn invalid_settings_block_history_writes() {
+        let directory = tempdir().unwrap();
+        let path = directory.path();
+        for invalid in ["{", r#"{"saveHistory":null}"#] {
+            fs::write(path.join("settings.json"), invalid).unwrap();
+            assert!(get_save_history(path).is_err());
+            assert!(add_history_entry(path, side(None, "left"), side(None, "right")).is_err());
+            assert!(!path.join("history.json").exists());
         }
     }
 

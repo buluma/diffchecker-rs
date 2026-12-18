@@ -47,6 +47,23 @@ describe('desktop diff filtering', () => {
     expect(result.current.isComputing).toBe(false);
   });
 
+  it('reuses the comparison for presentation changes and recomputes for ignore options', async () => {
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === 'compute_diff_cmd') return comparison;
+      if (command === 'filter_diff_indices_cmd') return [2, 4];
+      return 'plaintext';
+    });
+    const result = startComparison();
+    await waitFor(() => expect(result.current.filteredLines).toHaveLength(2));
+    act(() => result.current.setOption({ wrapLines: true, viewMode: 'unified', hideUnchangedLines: false }));
+    await waitFor(() => expect(result.current.filteredLines).toEqual(comparison.lines));
+    const computations = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === 'compute_diff_cmd');
+    expect(computations()).toHaveLength(1);
+    act(() => result.current.setOption({ ignoreCase: true }));
+    await waitFor(() => expect(computations()).toHaveLength(2));
+    expect(computations()[1][1]).toMatchObject({ options: { ignoreCase: true } });
+  });
+
   it('reports a Rust filtering error', async () => {
     vi.mocked(invoke).mockImplementation(async command => {
       if (command === 'compute_diff_cmd') return comparison;

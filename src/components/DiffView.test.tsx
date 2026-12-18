@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { DiffView } from './DiffView';
-import { computeDiff } from '../test/wasm';
+import { computeDiff, runWasm } from '../test/wasm';
 import { DEFAULT_DIFF_OPTIONS } from '../types/diff';
 
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: vi.fn(() => false), invoke: vi.fn() }));
@@ -57,6 +57,18 @@ const setup = (text: { original: string; changed: string }, options = DEFAULT_DI
 };
 
 describe('DiffView shared rows', () => {
+  it('preserves original spelling in the left pane and unified context when ignoring case', () => {
+    const options = { ...DEFAULT_DIFF_OPTIONS, ignoreCase: true };
+    const { lines } = computeDiff('Hello', 'hello', options);
+    const props = { lines, originalLanguage: 'plaintext', changedLanguage: 'plaintext' };
+    const { container, rerender } = render(<DiffView {...props} options={options} />);
+    expect(runWasm('export', lines, 'unified')).toMatch(/ Hello\n$/);
+    expect(paneText(container, 'left')).toBe('Hello');
+    expect(paneText(container, 'right')).toBe('hello');
+    rerender(<DiffView {...props} options={{ ...options, viewMode: 'unified' }} />);
+    expect(container.querySelector('.unified .diff-line-content')).toHaveTextContent('Hello');
+  });
+
   it('puts both sides of every line in one row, so wrapped lines stay aligned', () => {
     const { container } = setup({ original: 'a\nb\nc', changed: 'a\nc' });
     const rows = container.querySelectorAll('.diff-side-by-side .diff-row');

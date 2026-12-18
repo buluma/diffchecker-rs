@@ -44,6 +44,8 @@ export function App() {
     recentFiles,
     history,
     saveHistory,
+    preferenceError,
+    preferencePending,
     setSaveHistory,
     refreshRecentFiles,
     recordComparison,
@@ -57,7 +59,8 @@ export function App() {
   const [showInput, setShowInput] = useState(true);
   const [mergedContent, setMergedContent] = useState<string>('');
   const mergeRequestRef = useRef(0);
-  const [mergeChoices, setMergeChoices] = useState<Record<number, MergeChoice>>({});
+  const mergeChoices = useRef<Record<number, MergeChoice>>({});
+  const [mergePending, setMergePending] = useState(false);
   const [version, setVersion] = useState('1.0.0');
   const [historyNotice, setHistoryNotice] = useState<string | null>(null);
 
@@ -71,16 +74,27 @@ export function App() {
 
   const updateMergedContent = useCallback((lines: DiffLine[], choices: Record<number, MergeChoice>) => {
     const request = ++mergeRequestRef.current;
+    setMergePending(true);
     const api = getDesktopAPI();
     const merge = api
       ? api.buildMergedContent(lines, choices)
       : runBrowser('merge', lines, Object.entries(choices).map(([index, choice]) => [Number(index), choice]));
     void merge.then(content => {
-      if (request === mergeRequestRef.current) setMergedContent(content);
+      if (request !== mergeRequestRef.current) return;
+      setMergedContent(content);
+      setMergePending(false);
     }).catch(error => {
-      if (request === mergeRequestRef.current) reportInputError(String(error));
+      if (request !== mergeRequestRef.current) return;
+      setMergePending(false);
+      setMergeMode(false);
+      reportInputError(String(error));
     });
   }, [reportInputError]);
+
+  // Choices use full-result indices. A different alignment invalidates them.
+  useEffect(() => {
+    mergeChoices.current = {};
+  }, [diffResult]);
 
   const handleMergeChange = useCallback((line: DiffLine, direction: 'left' | 'right') => {
     if (!diffResult) return;
@@ -88,25 +102,34 @@ export function App() {
     const lineIndex = diffResult.lines.findIndex(l => l === line);
     if (lineIndex === -1) return;
 
-    const nextChoices = { ...mergeChoices, [lineIndex]: direction };
-    setMergeChoices(nextChoices);
-    updateMergedContent(diffResult.lines, nextChoices);
-  }, [diffResult, mergeChoices, updateMergedContent]);
+    mergeChoices.current[lineIndex] = direction;
+  }, [diffResult]);
 
   const handleSave = useCallback(async () => {
+    if (mergeMode && mergePending) return;
     const desktopAPI = getDesktopAPI();
-    if (desktopAPI) {
-      const suggestedName = `diff-${new Date().toISOString().split('T')[0]}.txt`;
-      try {
-        const content = mergeMode ? mergedContent : isTauri()
-          ? await invoke<string>('format_diff_cmd', { lines: filteredLines, mode: options.viewMode })
-          : await runBrowser('export', filteredLines, options.viewMode);
+    const suggestedName = `diff-${new Date().toISOString().split('T')[0]}.txt`;
+    try {
+      const content = mergeMode ? mergedContent : isTauri()
+        ? await invoke<string>('format_diff_cmd', { lines: filteredLines, mode: options.viewMode })
+        : await runBrowser('export', filteredLines, options.viewMode);
+      if (desktopAPI) {
         await desktopAPI.saveFile(content, suggestedName);
-      } catch (error) {
-        reportInputError(error instanceof Error ? error.message : String(error));
+      } else {
+        const link = document.createElement('a');
+        link.download = suggestedName;
+        link.href = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
+        try {
+          link.click();
+        } finally {
+          // Give the browser time to start reading the download before releasing the URL.
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
       }
+    } catch (error) {
+      reportInputError(error instanceof Error ? error.message : String(error));
     }
-  }, [mergeMode, mergedContent, options.viewMode, filteredLines, reportInputError]);
+  }, [mergeMode, mergePending, mergedContent, options.viewMode, filteredLines, reportInputError]);
 
   const canCompare = !!originalFile.content || !!changedFile.content;
 
@@ -120,7 +143,7 @@ export function App() {
       setHistoryNotice(status === 'too-large'
         ? 'Comparison ran, but history was not saved because each history side is limited to 1 MiB.'
         : null);
-    });
+    }).catch(error => setHistoryNotice(`Could not save history. ${String(error)}`));
   }, [canCompare, compare, recordComparison, originalFile.path, originalFile.content, changedFile.path, changedFile.content]);
 
   // The main process adds a file to the recent list when it's opened, so re-read it afterwards
@@ -141,6 +164,13 @@ export function App() {
     restoreComparison(entry.original, entry.changed);
     setShowHistory(false);
   }, [restoreComparison]);
+
+  const handleClear = useCallback(() => {
+    mergeRequestRef.current++;
+    setMergeMode(false);
+    setMergedContent('');
+    clearFiles();
+  }, [clearFiles]);
 
   const handleCloseDiff = useCallback(() => {
     mergeRequestRef.current++;
@@ -167,7 +197,7 @@ export function App() {
     // Ctrl+Shift+X: Clear
     if ((e.ctrlKey || e.metaKey) && e.key === 'x' && e.shiftKey) {
       e.preventDefault();
-      clearFiles();
+      handleClear();
     }
     // Ctrl+S: Save (when in merge mode or with diff)
     if ((e.ctrlKey || e.metaKey) && e.key === 's' && (mergeMode || diffResult)) {
@@ -178,7 +208,7 @@ export function App() {
     if (e.key === 'Escape' && mergeMode) {
       setMergeMode(false);
     }
-  }, [handleLoad, clearFiles, handleCompare, isComparing, handleSave, mergeMode, diffResult]);
+  }, [handleLoad, handleClear, handleCompare, isComparing, handleSave, mergeMode, diffResult]);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
@@ -202,7 +232,7 @@ export function App() {
         historyOpen={showHistory}
         onToggleHistory={() => setShowHistory(!showHistory)}
         onSwap={swapFiles}
-        onClear={clearFiles}
+        onClear={handleClear}
         isComparing={isComparing}
         canCompare={canCompare}
         onCompare={handleCompare}
@@ -215,8 +245,8 @@ export function App() {
           mergeRequestRef.current++;
           setMergeMode(!mergeMode);
           if (!mergeMode && diffResult) {
-            setMergeChoices({});
-            updateMergedContent(diffResult.lines, {});
+            setMergedContent('');
+            updateMergedContent(diffResult.lines, mergeChoices.current);
           }
         }}
         mergeMode={mergeMode}
@@ -230,7 +260,7 @@ export function App() {
             <div className="merge-header">
               <h2>Merged Result (editable)</h2>
               <div className="merge-actions">
-                <button className="toolbar-btn toolbar-btn-primary" onClick={handleSave}>
+                <button className="toolbar-btn toolbar-btn-primary" disabled={mergePending} onClick={handleSave}>
                   Save Merged File
                 </button>
                 <button className="toolbar-btn" onClick={() => setMergeMode(false)}>
@@ -239,6 +269,7 @@ export function App() {
               </div>
             </div>
             <Editor
+              readOnly={mergePending}
               file={{ path: 'merged.txt', content: mergedContent, language: originalFile.language }}
               onChange={content => {
                 mergeRequestRef.current++;
@@ -288,6 +319,7 @@ export function App() {
         <HistoryPanel
           entries={history}
           saveHistory={saveHistory}
+          preferencePending={preferencePending}
           onToggleSave={setSaveHistory}
           onRestore={handleRestore}
           onRemove={removeHistoryEntry}
@@ -300,7 +332,7 @@ export function App() {
         originalFile={originalFile}
         changedFile={changedFile}
         isComputing={isComputing}
-        message={inputError ?? comparisonWarning ?? historyNotice}
+        message={inputError ?? preferenceError ?? comparisonWarning ?? historyNotice}
         version={version}
       />
     </div>

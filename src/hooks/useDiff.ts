@@ -42,14 +42,27 @@ export function useDiff() {
   const restoreRequestRef = useRef(0);
   const languageRequestRef = useRef({ original: 0, changed: 0 });
 
+  const { precision, ignoreCase, ignoreWhitespace, customIgnoreRules, hideUnchangedLines } = options;
+  // Keep presentation changes independent of alignment. The browser can return context indices in the same call.
+  const inputs = useMemo(() => ({
+    original: originalFile.content,
+    changed: changedFile.content,
+    options: { ...DEFAULT_DIFF_OPTIONS, precision, ignoreCase, ignoreWhitespace, customIgnoreRules, hideUnchangedLines: true },
+  }), [originalFile.content, changedFile.content, precision, ignoreCase, ignoreWhitespace, customIgnoreRules]);
+  const cached = useRef<{
+    inputs: typeof inputs;
+    comparison: Promise<{ result: DiffResult; indices: number[] | null }>;
+  } | null>(null);
+
   // Compute diff while comparing, and recompute when content or options change
   useEffect(() => {
     // Use requestIdleCallback or setTimeout to avoid blocking UI
     // The first diff runs immediately; recomputes wait a beat so typing doesn't diff on every keystroke
-    const delay = hasResultRef.current ? 150 : 0;
+    const delay = hasResultRef.current && cached.current?.inputs !== inputs ? 150 : 0;
     let cancelled = false;
     const timeoutId = setTimeout(async () => {
-      if (!isComparing || (!originalFile.content && !changedFile.content)) {
+      if (!isComparing || (!inputs.original && !inputs.changed)) {
+        cached.current = null;
         hasResultRef.current = false;
         setComparison(null);
         setIsComputing(false);
@@ -77,27 +90,28 @@ export function useDiff() {
       };
 
       try {
-        if (isTauri()) {
-          // Use Rust backend via Tauri
-          const result = await invoke<DiffResult>('compute_diff_cmd', {
-            original: originalFile.content,
-            changed: changedFile.content,
-            options,
-          });
-          if (cancelled) return;
-          let filteredLines = result.lines;
-          if (options.hideUnchangedLines) {
-            const indices = await invoke<number[]>('filter_diff_indices_cmd', { lines: result.lines, options });
-            filteredLines = indices.map(index => result.lines[index]);
-          }
-          finish({ result, filteredLines });
-        } else {
-          const { result, indices } = await runBrowser('compare', originalFile.content, changedFile.content, options);
-          const filteredLines = indices?.map(index => result.lines[index]) ?? result.lines;
-          finish({ result, filteredLines });
+        if (cached.current?.inputs !== inputs) {
+          cached.current = {
+            inputs,
+            comparison: isTauri()
+              ? invoke<DiffResult>('compute_diff_cmd', inputs).then(result => ({ result, indices: null }))
+              : runBrowser('compare', inputs.original, inputs.changed, inputs.options),
+          };
         }
+        const comparison = await cached.current.comparison;
+        if (cancelled) return;
+        const { result } = comparison;
+        if (hideUnchangedLines && !comparison.indices) {
+          comparison.indices = await invoke<number[]>('filter_diff_indices_cmd', { lines: result.lines, options: inputs.options });
+        }
+        const filteredLines = hideUnchangedLines && comparison.indices
+          ? comparison.indices.map(index => result.lines[index])
+          : result.lines;
+        finish({ result, filteredLines });
       } catch (error) {
-        if (!cancelled) finish(undefined, error instanceof Error ? error.message : String(error));
+        if (cancelled) return;
+        cached.current = null;
+        finish(undefined, error instanceof Error ? error.message : String(error));
       }
     }, delay);
 
@@ -105,7 +119,7 @@ export function useDiff() {
       cancelled = true;
       clearTimeout(timeoutId);
     };
-  }, [isComparing, originalFile.content, changedFile.content, options]);
+  }, [isComparing, inputs, hideUnchangedLines]);
 
   const updateSide = useCallback((side: 'original' | 'changed', content: string, path: string | null) => {
     setInputError(null);
